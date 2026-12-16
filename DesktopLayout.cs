@@ -22,9 +22,44 @@ public static class DL {
    return res; }
  public static int[] Spacing(IntPtr lv){ int s=(int)SendMessage(lv,0x1033,IntPtr.Zero,IntPtr.Zero); return new int[]{ s&0xffff, (s>>16)&0xffff }; }
  public static void SetSpacing(IntPtr lv,int cx,int cy){ SendMessage(lv,0x1035,IntPtr.Zero,(IntPtr)((cy<<16)|(cx&0xffff))); }
+ public static void Arrange(IntPtr lv){ SendMessage(lv,0x1016,IntPtr.Zero,IntPtr.Zero); }
  public static int Count(IntPtr lv){ return (int)SendMessage(lv,0x1004,IntPtr.Zero,IntPtr.Zero); }
  public static int WindowDpi(IntPtr lv){ return (int)GetDpiForWindow(lv); }
  public static int MonitorDpi(IntPtr lv){ uint x,y; IntPtr m=MonitorFromWindow(lv,2); if(GetDpiForMonitor(m,0,out x,out y)!=0) return 0; return (int)x; }
+ // Fast check of actual icon grid pitch (minPositiveDx, minPositiveDy) without reading item labels
+ public static int[] ActualStep(IntPtr lv){
+   int n=Count(lv); if(n<2) return new int[]{0,0};
+   int pid; GetWindowThreadProcessId(lv,out pid);
+   IntPtr hp=OpenProcess(0x0008|0x0010|0x0020,false,pid); if(hp==IntPtr.Zero) return new int[]{0,0};
+   var xs=new SortedSet<int>();
+   var byCol=new Dictionary<int,List<int>>();
+   try{
+     IntPtr mem=VirtualAllocEx(hp,IntPtr.Zero,(UIntPtr)64,0x3000,0x04); if(mem==IntPtr.Zero) return new int[]{0,0};
+     byte[] z=new byte[8]; byte[] pb=new byte[8]; IntPtr w;
+     for(int i=0;i<n;i++){
+       WriteProcessMemory(hp,mem,z,8,out w);
+       if(SendMessage(lv,0x1010,(IntPtr)i,mem)==IntPtr.Zero) continue;
+       ReadProcessMemory(hp,mem,pb,8,out w);
+       int x=BitConverter.ToInt32(pb,0), y=BitConverter.ToInt32(pb,4);
+       xs.Add(x);
+       List<int> ys; if(!byCol.TryGetValue(x,out ys)){ ys=new List<int>(); byCol[x]=ys; }
+       ys.Add(y);
+     }
+     VirtualFreeEx(hp,mem,UIntPtr.Zero,0x8000);
+   } finally { CloseHandle(hp); }
+   int minDx=0, prevX=int.MinValue;
+   foreach(int x in xs){
+     if(prevX!=int.MinValue){ int d=x-prevX; if(d>10 && (minDx==0 || d<minDx)) minDx=d; }
+     prevX=x;
+   }
+   int minDy=0;
+   foreach(var kv in byCol){
+     var ys=kv.Value; if(ys.Count<2) continue;
+     ys.Sort();
+     for(int i=1;i<ys.Count;i++){ int d=ys[i]-ys[i-1]; if(d>10 && (minDy==0 || d<minDy)) minDy=d; }
+   }
+   return new int[]{minDx,minDy};
+ }
  // returns "name|x|y" per item
  public static List<string> Dump(IntPtr lv){
    var res=new List<string>(); int pid; GetWindowThreadProcessId(lv,out pid);
@@ -75,4 +110,5 @@ public static class DV {
    return (IFolderView2)v; }
  public static int[] Get(object disp){ int m,s; View(disp).GetViewModeAndIconSize(out m,out s); return new int[]{m,s}; }
  public static void Set(object disp,int mode,int size){ View(disp).SetViewModeAndIconSize(mode,size); }
+ public static uint Flags(object disp){ uint f; View(disp).GetCurrentFolderFlags(out f); return f; }
 }

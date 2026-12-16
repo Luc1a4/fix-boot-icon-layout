@@ -1,4 +1,4 @@
 @echo off
-rem Run the desktop-icon / resolution fix once, now (same as the logon task).
+rem Immediately check and fix the desktop icon layout / low resolution once, now.
 cd /d "%~dp0"
-wscript.exe //B //NoLogo "%~dp0DisplayGuard.vbs"
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0DisplayGuard.ps1" -Once

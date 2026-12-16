@@ -1,8 +1,8 @@
 # 修复开机图标排版 / Desktop Icon Layout Fix
 
-> 主要针对 Windows 10 笔记本外接屏幕的情况：开机或登录后桌面图标间距被改乱（行数变少、列变多、间距变大）时自动改回；主显示器分辨率被降到 1280×720 以下时也会恢复。
+> 主要针对 Windows 10 / 11 笔记本外接屏幕的情况：开机/登录后，或开机后手动开关、拔插、唤醒外接屏幕时，桌面图标网格被改乱（行数变少、列变多、间距变大）自动原地改回；主显示器分辨率被降到 1280×720 以下时也会自动恢复。
 >
-> Mainly for Windows 10 laptops with an external monitor: automatically restores the desktop icon grid when it comes up with wrong spacing after boot/logon, and restores a primary resolution that dropped below 1280×720.
+> Mainly for Windows 10 / 11 laptops with an external monitor: automatically restores the desktop icon grid in place after boot/logon and every time an external monitor is turned back on, reconnected or woken up, and restores a primary resolution that dropped below 1280×720.
 
 > [!WARNING]
 > 仅限个人学习、研究和个人使用。使用前请阅读 [免责声明](DISCLAIMER.md)。
@@ -10,19 +10,21 @@
 
 ## 功能 / Features
 
-- 登录后约 3 分钟内监视桌面图标网格，发现间距或图标大小不对时直接在当前桌面改回，不重启资源管理器；只有多次失败才重启 Explorer / watches the icon grid after logon and fixes it in place
-- 按显示器 DPI 换算参考排列，换分辨率或缩放后仍可比较 / DPI-aware comparison
-- 主显示器分辨率低于 1280×720 时恢复（仅当前会话）/ restores a too-low primary resolution (session only)
-- 日志写在程序目录的 `DisplayGuard.log`，自动截断 / log in the program folder, trimmed automatically
+- **开机与外接屏常驻守护**：开机后先做高频巡检，之后转为低占用常驻后台守护（空转接近 0% CPU）；监听显示器插拔、`WM_DISPLAYCHANGE`、屏幕电源唤醒、休眠恢复和锁屏解锁，每次外接屏幕重新开启时自动触发检测与修复 / Logon burst check plus lightweight resident watcher: listens for monitor arrival, display changes, monitor power-on, sleep resume and session unlock, checking and repairing automatically whenever an external monitor turns on
+- **区分内外屏，不误改内屏**：通过 `QueryDisplayConfig` 识别外接屏与笔记本内屏，外接屏关闭切回高 DPI 内屏时自动跳过，重新打开外接屏后立即检查修复 / External-vs-internal display detection via `QueryDisplayConfig`: skips enforcement while only the internal panel is active, then checks and fixes as soon as an external monitor comes back on
+- **原地修复不闪屏**：直接调整桌面 ListView 网格间距、图标大小，并校验 AutoArrange 下的实际图标行列步长，无需重启资源管理器（仅在多次原地修复仍不稳时才重启一次 Explorer）/ Fixes grid spacing, icon size and stale AutoArrange icon step in place without restarting Explorer (Explorer restart only as a last resort with cooldown)
+- **静默漂移兜底**：即使部分显示器/显卡驱动静默重握手未发送系统广播，轻量兜底检查也能在数秒内捕获并自动修复 / Lightweight fallback check catches silent HDMI/driver spacing drift within seconds even when no broadcast event is emitted
+- **低分辨率恢复**：主显示器分辨率低于 1280×720 时自动恢复最佳分辨率（仅当前会话）/ Restores a too-low primary resolution below 1280×720 (session only)
+- **自动日志轮转**：日志写在程序目录的 `DisplayGuard.log`，超过 150KB 自动截断 / Log in the program folder, trimmed automatically
 
 ## 运行环境 / Requirements
 
-- Windows 10（主要用于笔记本外接屏幕），系统自带 Windows PowerShell 5.1；不需要管理员 / Windows 10 (mainly laptops with an external monitor), built-in Windows PowerShell 5.1, no admin
+- Windows 10 / 11（主要用于笔记本外接屏幕），系统自带 Windows PowerShell 5.1；不需要管理员权限，无需安装额外运行库 / Windows 10 / 11 (mainly laptops with an external monitor), built-in Windows PowerShell 5.1, no admin rights and no extra runtime required
 
 ## 安装 / Installation
 
-1. 下载 Release 里的压缩包并解压（或克隆本仓库）到一个固定文件夹，之后不要移动；移动后重新运行安装。/ Extract the Release zip (or clone this repo) into a fixed folder; re-run the installer if you move it.
-2. 在桌面图标排列**正常**时，双击 `Install First.bat`：弹出对话框确认后，保存当前排列为参考 `good-layout.json`，并为当前用户注册登录任务 `DisplayGuard-LogonFix`。/ While the desktop looks right, run `Install First.bat`; confirm the dialog to save the reference layout and register the logon task.
+1. 下载最新完整压缩包 [fix-boot-icon-layout_v1.1.0.zip](https://github.com/Luc1a4/fix-boot-icon-layout/releases/latest/download/fix-boot-icon-layout_v1.1.0.zip) 并解压（或克隆本仓库）到一个固定文件夹，之后不要移动；移动后重新运行安装。/ Download [fix-boot-icon-layout_v1.1.0.zip](https://github.com/Luc1a4/fix-boot-icon-layout/releases/latest/download/fix-boot-icon-layout_v1.1.0.zip) and extract it (or clone this repo) into a fixed folder; re-run the installer if you move it.
+2. 在外接屏幕开启且桌面图标排列**正常**时，双击 `Install First.bat`：弹出对话框确认后，保存当前排列为参考 `good-layout.json`，为当前用户注册登录常驻任务 `DisplayGuard-LogonFix`（无超时限制）并立即启动守护。/ With the external monitor on and the desktop looking right, run `Install First.bat`; confirm the dialog to save the reference layout, register the unlimited-runtime logon task `DisplayGuard-LogonFix`, and start the watcher immediately.
 
 ### 静默安装 / 命令行 (Silent install / CLI)
 
@@ -39,25 +41,31 @@ Get-Content -Encoding UTF8 .\install-result.txt
 
 ## 使用 / Usage
 
-- 安装后自动在每次登录时运行，无需操作。/ Runs automatically at every logon.
-- 立即手动修复一次 / Fix now：双击 `修复开机图标排版.bat`
+- 安装后自动常驻运行，并在每次登录及每次外接屏幕重新开启时自动检测修复，无需手动操作。/ Runs silently in the background after install, protecting every logon and every external monitor turn-on automatically.
+- 立即手动检测修复一次 / Check & fix once now：双击 `修复开机图标排版.bat`（或运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\DisplayGuard.ps1 -Once`）
 - 只检测不修复 / Check only：`powershell -NoProfile -ExecutionPolicy Bypass -File .\DisplayGuard.ps1 -Test`
-- 重新保存参考排列 / Re-save the reference：`powershell -NoProfile -ExecutionPolicy Bypass -File .\Save-DesktopLayout.ps1`
-- 卸载 / Uninstall：双击 `Uninstall.bat`（删除登录任务）
+- 重新保存参考排列并重启守护 / Re-save reference and restart watcher：
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\Save-DesktopLayout.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\DisplayGuard.ps1 -Restart
+  ```
+- 停止常驻守护 / Stop resident watcher：`powershell -NoProfile -ExecutionPolicy Bypass -File .\DisplayGuard.ps1 -Stop`
+- 卸载 / Uninstall：双击 `Uninstall.bat`（停止常驻守护并删除计划任务）
 
 ## 目录结构 / Project structure
 
 ```text
 .
-├── Install First.bat          一键安装（保存排列 + 注册登录任务）/ installer
-├── 修复开机图标排版.bat         立即运行一次 / run once now
-├── Uninstall.bat              删除登录任务 / remove the logon task
-├── DisplayGuard.ps1 / .vbs    主程序 / main script and silent wrapper
-├── DG.cs  DesktopLayout.cs    Win32 互操作 / Win32 interop
+├── Install First.bat          一键安装（保存排列 + 注册并启动常驻任务）/ installer
+├── 修复开机图标排版.bat         立即检测修复一次 / check & fix once now
+├── Uninstall.bat              停止守护并删除登录任务 / stop watcher & remove task
+├── DisplayGuard.ps1 / .vbs    主程序与静默启动包装 / main watcher & hidden wrapper
+├── DG.cs  DesktopLayout.cs    Win32 显示监听与桌面布局互操作 / Win32 interop
 ├── Save-DesktopLayout.ps1     保存参考排列 / save reference layout
 ├── scripts/Deploy.ps1         安装脚本 / installer helper
 ├── README.md  LICENSE  DISCLAIMER.md  THIRD_PARTY.md
 ```
+
 ## 免责声明 / Disclaimer
 
 本项目仅供个人学习、研究和个人使用，不得用于商业用途或任何违法用途。
