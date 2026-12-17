@@ -1,4 +1,4 @@
-using System; using System.Runtime.InteropServices; using System.Text; using System.Collections.Generic;
+using System; using System.Runtime.InteropServices; using System.Text; using System.Collections.Generic; using System.Threading;
 public static class DL {
  public delegate bool EnumProc(IntPtr h, IntPtr l);
  [DllImport("user32.dll")] static extern IntPtr FindWindow(string c,string t);
@@ -22,7 +22,6 @@ public static class DL {
    return res; }
  public static int[] Spacing(IntPtr lv){ int s=(int)SendMessage(lv,0x1033,IntPtr.Zero,IntPtr.Zero); return new int[]{ s&0xffff, (s>>16)&0xffff }; }
  public static void SetSpacing(IntPtr lv,int cx,int cy){ SendMessage(lv,0x1035,IntPtr.Zero,(IntPtr)((cy<<16)|(cx&0xffff))); }
- public static void Arrange(IntPtr lv){ SendMessage(lv,0x1016,IntPtr.Zero,IntPtr.Zero); }
  public static int Count(IntPtr lv){ return (int)SendMessage(lv,0x1004,IntPtr.Zero,IntPtr.Zero); }
  public static int WindowDpi(IntPtr lv){ return (int)GetDpiForWindow(lv); }
  public static int MonitorDpi(IntPtr lv){ uint x,y; IntPtr m=MonitorFromWindow(lv,2); if(GetDpiForMonitor(m,0,out x,out y)!=0) return 0; return (int)x; }
@@ -85,8 +84,10 @@ public static class DL {
    return res; }
 }
 
-// DV: talks to the desktop's IFolderView2 (same thing View > icon size does), to read/set the icon size without restarting Explorer.
+// DV: talks to the desktop's IFolderView2 (same thing View > icon size & Sort by do), without restarting Explorer.
 public static class DV {
+ [StructLayout(LayoutKind.Sequential)] public struct PROPERTYKEY { public Guid fmtid; public uint pid; }
+ [StructLayout(LayoutKind.Sequential)] public struct SORTCOLUMN { public PROPERTYKEY propkey; public int direction; }
  [ComImport, Guid("6d5140c1-7436-11ce-8034-00aa006009fa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IServiceProvider {
    [PreserveSig] int QueryService(ref Guid g, ref Guid r, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
  [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IShellBrowser {
@@ -99,7 +100,10 @@ public static class DV {
    void GetAutoArrange(); void SelectItem(int i, uint f); void SelectAndPositionItems(uint c, IntPtr pidls, IntPtr pts, uint f);
    void SetGroupBy(IntPtr k, bool a); void GetGroupBy(IntPtr k, out bool a); void SetViewProperty(IntPtr p, IntPtr k, IntPtr v); void GetViewProperty(IntPtr p, IntPtr k, IntPtr v);
    void SetTileViewProperties(IntPtr p, IntPtr s); void SetExtendedTileViewProperties(IntPtr p, IntPtr s); void SetText(int t, IntPtr s); void SetCurrentFolderFlags(uint m, uint f); void GetCurrentFolderFlags(out uint f);
-   void GetSortColumnCount(out int c); void SetSortColumns(IntPtr c, int n); void GetSortColumns(IntPtr c, int n); void GetItem(int i, ref Guid r, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+   [PreserveSig] int GetSortColumnCount(out int c);
+   [PreserveSig] int SetSortColumns([In, MarshalAs(UnmanagedType.LPArray)] SORTCOLUMN[] c, int n);
+   [PreserveSig] int GetSortColumns([Out, MarshalAs(UnmanagedType.LPArray)] SORTCOLUMN[] c, int n);
+   void GetItem(int i, ref Guid r, [MarshalAs(UnmanagedType.IUnknown)] out object o);
    void GetVisibleItem(int s, bool b, out int i); void GetSelectedItem(int s, out int i); void GetSelection(bool v, [MarshalAs(UnmanagedType.IUnknown)] out object o); void GetSelectionState(IntPtr pidl, out uint f);
    void InvokeVerbOnSelection(IntPtr v); void SetViewModeAndIconSize(int mode, int size); void GetViewModeAndIconSize(out int mode, out int size);
  }
@@ -111,4 +115,57 @@ public static class DV {
  public static int[] Get(object disp){ int m,s; View(disp).GetViewModeAndIconSize(out m,out s); return new int[]{m,s}; }
  public static void Set(object disp,int mode,int size){ View(disp).SetViewModeAndIconSize(mode,size); }
  public static uint Flags(object disp){ uint f; View(disp).GetCurrentFolderFlags(out f); return f; }
+
+ // Serializes active IFolderView2 sort columns as "guid|pid|dir;..."
+ public static string GetSort(object disp){
+   var fv=View(disp); int cnt;
+   if(fv.GetSortColumnCount(out cnt)!=0 || cnt<=0) return "";
+   var cols=new SORTCOLUMN[cnt];
+   if(fv.GetSortColumns(cols,cnt)!=0) return "";
+   var parts=new List<string>(cnt);
+   for(int i=0;i<cnt;i++) parts.Add(string.Format("{0}|{1}|{2}",cols[i].propkey.fmtid.ToString("D"),cols[i].propkey.pid,cols[i].direction));
+   return string.Join(";",parts);
+ }
+
+ // Re-applies serialized sort columns. When forceResort=true and Explorer already reports the same sort,
+ // briefly flips direction first so Explorer genuinely re-sorts visually displaced icons.
+ public static bool SetSort(object disp,string spec,bool forceResort){
+   if(string.IsNullOrEmpty(spec)) return false;
+   var entries=spec.Split(new char[]{';'},StringSplitOptions.RemoveEmptyEntries);
+   var cols=new List<SORTCOLUMN>();
+   foreach(var e in entries){
+     var p=e.Split('|'); if(p.Length!=3) continue;
+     Guid g; uint pid; int dir;
+     if(Guid.TryParse(p[0],out g) && uint.TryParse(p[1],out pid) && int.TryParse(p[2],out dir) && (dir==1 || dir==-1)){
+       cols.Add(new SORTCOLUMN{ propkey=new PROPERTYKEY{ fmtid=g, pid=pid }, direction=dir });
+     }
+   }
+   if(cols.Count==0) return false;
+   var fv=View(disp);
+   var arr=cols.ToArray();
+   if(forceResort){
+     string cur=GetSort(disp);
+     if(string.Equals(cur,spec,StringComparison.OrdinalIgnoreCase)){
+       var flip=(SORTCOLUMN[])arr.Clone();
+       flip[0].direction = -flip[0].direction;
+       fv.SetSortColumns(flip,flip.Length);
+       Thread.Sleep(80);
+     }
+   }
+   return fv.SetSortColumns(arr,arr.Length)==0;
+ }
+
+ public static string SortLabel(string spec){
+   if(string.IsNullOrEmpty(spec)) return "none";
+   var first=spec.Split(';')[0].Split('|');
+   if(first.Length!=3) return spec;
+   string g=first[0].ToLowerInvariant(), pid=first[1], dir=(first[2]=="-1"?"desc":"asc");
+   if(g=="b725f130-47ef-101a-a5f1-02608c9eebac"){
+     if(pid=="10") return "Name:" + dir;
+     if(pid=="14") return "DateModified:" + dir;
+     if(pid=="12") return "Size:" + dir;
+     if(pid=="4") return "Type:" + dir;
+   }
+   return g.Substring(0,8) + ":" + pid + ":" + dir;
+ }
 }

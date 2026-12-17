@@ -7,6 +7,8 @@ $sp=[DL]::Spacing($lv)
 $sh=New-Object -ComObject Shell.Application; $loc=0x10; $root=$null; $hwnd=0
 $disp=$sh.Windows().FindWindowSW([ref]$loc,[ref]$root,8,[ref]$hwnd,1)
 $vs=[DV]::Get($disp)
+$fl=[DV]::Flags($disp)
+$sortSpec=[DV]::GetSort($disp)
 $targets=@([DG]::ActiveTargets())
 $ext=@($targets | Where-Object { $_.IsExternal } | ForEach-Object { $_.Key })
 $o=[ordered]@{
@@ -17,6 +19,8 @@ $o=[ordered]@{
   windowDpi=[DL]::WindowDpi($lv)
   viewMode=$vs[0]
   iconSize=$vs[1]
+  autoArrange=(($fl -band 1) -ne 0)
+  sortColumns=$sortSpec
   spacingCx=$sp[0]
   spacingCy=$sp[1]
   count=[DL]::Count($lv)
@@ -24,4 +28,4 @@ $o=[ordered]@{
 }
 $dest=Join-Path $PSScriptRoot 'good-layout.json'
 $o | ConvertTo-Json -Depth 4 | Set-Content $dest -Encoding UTF8
-"saved $dest : external=$($o.savedOnExternal) dpi=$($o.monitorDpi) iconSize=$($o.iconSize) spacing=$($sp[0])x$($sp[1]) count=$($o.count)"
+"saved $dest : external=$($o.savedOnExternal) dpi=$($o.monitorDpi) iconSize=$($o.iconSize) spacing=$($sp[0])x$($sp[1]) sort=$([DV]::SortLabel($sortSpec)) count=$($o.count)"

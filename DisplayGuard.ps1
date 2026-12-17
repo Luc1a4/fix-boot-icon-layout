@@ -2,7 +2,8 @@ param([switch]$Test,[switch]$ForceFix,[switch]$Once,[switch]$Restart,[switch]$St
 # DisplayGuard (logon + resident external-monitor watcher).
 # 1) Desktop icon grid watchdog: fixes wrong cell size (e.g. 120x142 instead of 76x101), icon size,
 #    or stale AutoArrange grid step straight on the live desktop (no Explorer restart, no flicker;
-#    Explorer restart only as last resort with cooldown).
+#    Explorer restart only as last resort with cooldown), while preserving the user's active desktop
+#    sort order (Name / Date Modified / Size / Item Type).
 # 2) Resident watcher: listens for external monitor arrival/on, WM_DISPLAYCHANGE, monitor power-on,
 #    sleep resume, session unlock, and silent drift so turning an external monitor off/on after boot
 #    automatically checks and repairs desktop icon layout (and low resolution <1280x720).
@@ -116,6 +117,28 @@ if ($good -and $good.PSObject.Properties['savedOnExternal']) {
   $script:savedOnExternal = [bool]$good.savedOnExternal
 }
 
+$script:lastKnownSort = ""
+if ($good -and $good.PSObject.Properties['sortColumns'] -and $good.sortColumns) {
+  $script:lastKnownSort = [string]$good.sortColumns
+}
+
+function Sync-HealthySort([string]$sortSpec) {
+  if ([string]::IsNullOrEmpty($sortSpec)) { return }
+  if ($sortSpec -eq $script:lastKnownSort) { return }
+  $script:lastKnownSort = $sortSpec
+  L "sort mode tracked: $([DV]::SortLabel($sortSpec))"
+  if ($good -and (Test-Path $goodFile) -and (-not $Test)) {
+    try {
+      if ($good.PSObject.Properties['sortColumns']) {
+        $good.sortColumns = $sortSpec
+      } else {
+        $good | Add-Member -NotePropertyName 'sortColumns' -NotePropertyValue $sortSpec
+      }
+      $good | ConvertTo-Json -Depth 4 | Set-Content $goodFile -Encoding UTF8
+    } catch {}
+  }
+}
+
 function Get-DesktopViewInfo {
   $sh = $null; $wins = $null; $disp = $null
   try {
@@ -126,7 +149,14 @@ function Get-DesktopViewInfo {
     if ($disp) {
       $vs = [DV]::Get($disp)
       $fl = [DV]::Flags($disp)
-      return [pscustomobject]@{ ViewMode = $vs[0]; IconSize = $vs[1]; AutoArrange = (($fl -band 1) -ne 0) }
+      $ss = ""
+      try { $ss = [DV]::GetSort($disp) } catch {}
+      return [pscustomobject]@{
+        ViewMode    = $vs[0]
+        IconSize    = $vs[1]
+        AutoArrange = (($fl -band 1) -ne 0)
+        SortSpec    = $ss
+      }
     }
   } catch {}
   finally {
@@ -156,6 +186,26 @@ function Set-DesktopIconSize([int]$mode, [int]$size) {
   return $false
 }
 
+function Set-DesktopSort([string]$sortSpec, [bool]$forceResort = $true) {
+  if ([string]::IsNullOrEmpty($sortSpec)) { return $false }
+  $sh = $null; $wins = $null; $disp = $null
+  try {
+    $sh = New-Object -ComObject Shell.Application
+    $wins = $sh.Windows()
+    $loc = 0x10; $root = $null; $hw = 0
+    $disp = $wins.FindWindowSW([ref]$loc, [ref]$root, 8, [ref]$hw, 1)
+    if ($disp) { return [DV]::SetSort($disp, $sortSpec, $forceResort) }
+  } catch {
+    L "sort restore error: $($_.Exception.Message)"
+  }
+  finally {
+    foreach ($o in @($disp, $wins, $sh)) {
+      if ($null -ne $o) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($o) } catch {} }
+    }
+  }
+  return $false
+}
+
 function Get-LayoutState([switch]$Full) {
   if (-not $good) { return $null }
   $lv = [DL]::Hwnd()
@@ -166,12 +216,13 @@ function Get-LayoutState([switch]$Full) {
   $k = $md / [double]$good.monitorDpi
   $expCx = [int][math]::Round($good.spacingCx * $k)
   $expCy = [int][math]::Round($good.spacingCy * $k)
-  $is = $null; $autoArr = $false; $stepDx = 0; $stepDy = 0
+  $is = $null; $autoArr = $false; $stepDx = 0; $stepDy = 0; $sortSpec = ""
   if ($Full) {
     $vi = Get-DesktopViewInfo
     if ($vi) {
       $is = $vi.IconSize
       $autoArr = $vi.AutoArrange
+      $sortSpec = $vi.SortSpec
     }
     if ($autoArr) {
       $st = [DL]::ActualStep($lv)
@@ -193,6 +244,7 @@ function Get-LayoutState([switch]$Full) {
     Count       = [DL]::Count($lv)
     IconSize    = $is
     AutoArrange = $autoArr
+    SortSpec    = $sortSpec
     StepDx      = $stepDx
     StepDy      = $stepDy
     ExpCx       = $expCx
@@ -207,8 +259,6 @@ function Get-LayoutState([switch]$Full) {
 function Should-EnforceLayout($dispSum, $m) {
   if (-not $good) { return $false }
   if ($dispSum.HasExternal) { return $true }
-  # External monitor is currently OFF (e.g. switched to laptop internal panel).
-  # If baseline was saved on external monitor, or internal panel DPI differs from baseline DPI, skip.
   if ($script:savedOnExternal -eq $true) { return $false }
   if ($m -and $m.MonDpi -ne [int]$good.monitorDpi) { return $false }
   return $true
@@ -302,7 +352,6 @@ function Invoke-BurstWatch([string]$Reason, [int]$DurationSec, [bool]$ForceOnce 
         L "layout ($Reason): skipped (external off, monDpi=$($m.MonDpi), targets=$($dispSum.AllSig))"
         $last = 'skip_int'
       }
-      if ($Test -or $Once -or $ForceFix) { break }
       break
     }
 
@@ -312,8 +361,10 @@ function Invoke-BurstWatch([string]$Reason, [int]$DurationSec, [bool]$ForceOnce 
     }
 
     $bad = $m.Bad -or $forced
-    $line = "spacing=$($m.Cx)x$($m.Cy) step=$($m.StepDx)x$($m.StepDy) expected=$($m.ExpCx)x$($m.ExpCy) monDpi=$($m.MonDpi) winDpi=$($m.WinDpi) iconSize=$($m.IconSize) items=$($m.Count)"
+    $sortLabel = [DV]::SortLabel($m.SortSpec)
+    $line = "spacing=$($m.Cx)x$($m.Cy) step=$($m.StepDx)x$($m.StepDy) expected=$($m.ExpCx)x$($m.ExpCy) monDpi=$($m.MonDpi) winDpi=$($m.WinDpi) iconSize=$($m.IconSize) sort=$sortLabel items=$($m.Count)"
     if (-not $bad) {
+      if ($m.SortSpec) { Sync-HealthySort $m.SortSpec }
       if ($last -ne 'ok') { L "layout OK ($Reason) $line"; $last = 'ok' }
       $script:suppressedSig = ""
       if ($Test -or $Once -or $ForceFix) { break }
@@ -335,7 +386,8 @@ function Invoke-BurstWatch([string]$Reason, [int]$DurationSec, [bool]$ForceOnce 
     }
     if (-not ($m2.Bad -or $forced)) { continue }
 
-    $line2 = "spacing=$($m2.Cx)x$($m2.Cy) step=$($m2.StepDx)x$($m2.StepDy) expected=$($m2.ExpCx)x$($m2.ExpCy) monDpi=$($m2.MonDpi) winDpi=$($m2.WinDpi) iconSize=$($m2.IconSize) items=$($m2.Count)"
+    $targetSort = if ($m2.SortSpec) { $m2.SortSpec } else { $script:lastKnownSort }
+    $line2 = "spacing=$($m2.Cx)x$($m2.Cy) step=$($m2.StepDx)x$($m2.StepDy) expected=$($m2.ExpCx)x$($m2.ExpCy) monDpi=$($m2.MonDpi) winDpi=$($m2.WinDpi) iconSize=$($m2.IconSize) sort=$([DV]::SortLabel($targetSort)) items=$($m2.Count)"
     L "layout BAD ($Reason) $line2 spi=$(Spi)"
     $last = 'bad'
     if ($Test) { L "-Test: not fixing"; break }
@@ -343,26 +395,42 @@ function Invoke-BurstWatch([string]$Reason, [int]$DurationSec, [bool]$ForceOnce 
 
     if ($fixes -lt 8) {
       $fixes++
+      $sortApplied = $false
       try {
         if ($m2.IconBad -and $good.iconSize) {
           [void](Set-DesktopIconSize ([int]$good.viewMode) ([int]$good.iconSize))
           Start-Sleep -Milliseconds 400
         }
         if ($m2.StepBad -and (-not $m2.SpacingBad)) {
-          # Spacing value already matches expected, but actual icon coordinates are still off -> nudge + arrange
+          # Spacing value already matches expected, but actual icon coordinates are still off -> nudge
           [DL]::SetSpacing($m2.Lv, [int]$m2.ExpCx + 1, [int]$m2.ExpCy)
           Start-Sleep -Milliseconds 150
         }
+        # Set spacing in place WITHOUT raw LVM_ARRANGE (never scramble icon order)
         [DL]::SetSpacing($m2.Lv, [int]$m2.ExpCx, [int]$m2.ExpCy)
-        if ($m2.AutoArrange) { [DL]::Arrange($m2.Lv) }
+        Start-Sleep -Milliseconds 150
+        # Re-apply the user's active desktop sort order (e.g. Name / Date Modified / Size / Type)
+        # when AutoArrange is enabled, so displaced/overflowed icons return to the exact sort order.
+        if ($m2.AutoArrange -and $targetSort) {
+          $sortApplied = Set-DesktopSort $targetSort $true
+          Start-Sleep -Milliseconds 150
+          # Guard: ensure SetSort did not drift spacing away from expected
+          $spCheck = [DL]::Spacing($m2.Lv)
+          if ([math]::Abs($spCheck[0] - $m2.ExpCx) -gt 4 -or [math]::Abs($spCheck[1] - $m2.ExpCy) -gt 4) {
+            [DL]::SetSpacing($m2.Lv, [int]$m2.ExpCx, [int]$m2.ExpCy)
+          }
+        }
       } catch {
         L "fix error: $($_.Exception.Message)"
       }
-      if ((Wait-Interruptible 1000) -eq 'STOP') { break }
+      if ((Wait-Interruptible 800) -eq 'STOP') { break }
       $m3 = Get-LayoutState -Full
       if ($m3) {
-        L ("fix#{0}: now spacing={1}x{2} step={3}x{4} iconSize={5} bad={6}" -f $fixes, $m3.Cx, $m3.Cy, $m3.StepDx, $m3.StepDy, $m3.IconSize, $m3.Bad)
-        if (-not $m3.Bad) { $script:suppressedSig = "" }
+        L ("fix#{0}: now spacing={1}x{2} step={3}x{4} iconSize={5} sort={6}(reapplied={7}) bad={8}" -f $fixes, $m3.Cx, $m3.Cy, $m3.StepDx, $m3.StepDy, $m3.IconSize, [DV]::SortLabel($m3.SortSpec), $sortApplied, $m3.Bad)
+        if (-not $m3.Bad) {
+          $script:suppressedSig = ""
+          if ($m3.SortSpec) { Sync-HealthySort $m3.SortSpec }
+        }
       }
       continue
     }
@@ -378,6 +446,9 @@ function Invoke-BurstWatch([string]$Reason, [int]$DurationSec, [bool]$ForceOnce 
         if ((Wait-Interruptible 1000) -eq 'STOP') { break }
       }
       if ((Wait-Interruptible 3000) -eq 'STOP') { break }
+      if ($script:lastKnownSort) {
+        [void](Set-DesktopSort $script:lastKnownSort $false)
+      }
       continue
     }
 
@@ -388,7 +459,7 @@ function Invoke-BurstWatch([string]$Reason, [int]$DurationSec, [bool]$ForceOnce 
 
   $mf = Get-LayoutState -Full
   if ($mf) {
-    L ("layout final ($Reason) spacing={0}x{1} step={2}x{3} expected={4}x{5} items={6} bad={7} fixes={8} restarts={9}" -f $mf.Cx, $mf.Cy, $mf.StepDx, $mf.StepDy, $mf.ExpCx, $mf.ExpCy, $mf.Count, $mf.Bad, $fixes, $restarts)
+    L ("layout final ($Reason) spacing={0}x{1} step={2}x{3} expected={4}x{5} sort={6} items={7} bad={8} fixes={9} restarts={10}" -f $mf.Cx, $mf.Cy, $mf.StepDx, $mf.StepDy, $mf.ExpCx, $mf.ExpCy, [DV]::SortLabel($mf.SortSpec), $mf.Count, $mf.Bad, $fixes, $restarts)
   }
 }
 
@@ -416,6 +487,7 @@ try {
 
   $prevDisp = Get-DisplaySummary
   $prevLv = [DL]::Hwnd()
+  $idleTicks = 0
   [DG]::TrimMemory()
 
   while (-not [DW]::StopRequested) {
@@ -468,17 +540,22 @@ try {
         L "resolution/display changed: $($prevDisp.ResSig) -> $($disp.ResSig)"
         $triggerReason = 'res_change'
       } elseif ([DW]::DisplayPowerOn) {
-        # Lightweight silent fallback check (zero COM allocations, ~0.1ms)
+        # Lightweight silent fallback check (zero COM allocations on most ticks, ~0.1ms)
         $mQuick = Get-LayoutState
         if ($mQuick -and (Should-EnforceLayout $disp $mQuick)) {
           if ($mQuick.Bad) {
-            $sig = "$($disp.ExtSig)|$($mQuick.Cx)x$($mQuick.Cy)|0x0|"
             if ($script:suppressedSig -notlike "$($disp.ExtSig)|$($mQuick.Cx)x$($mQuick.Cy)|*") {
               L "silent drift detected: spacing=$($mQuick.Cx)x$($mQuick.Cy) expected=$($mQuick.ExpCx)x$($mQuick.ExpCy) monDpi=$($mQuick.MonDpi)"
               $triggerReason = 'poll_bad'
             }
           } else {
             $script:suppressedSig = ""
+            # Periodically (~every 30s) track if user changed desktop Sort By (Name / Date Modified / Size / Type)
+            $idleTicks++
+            if (($idleTicks % 6) -eq 0) {
+              $vi = Get-DesktopViewInfo
+              if ($vi -and $vi.SortSpec) { Sync-HealthySort $vi.SortSpec }
+            }
           }
         }
         $p = Primary
@@ -493,7 +570,6 @@ try {
 
     if ($triggerReason) {
       $script:suppressedSig = ""
-      # Brief settle when monitor just arrived so Windows finishes switching output
       if ($triggerReason -in @('external_on', 'external_changed') -or $triggerReason -match 'MONITOR_ARRIVAL|DISPLAY_POWER_ON|POWER_RESUME') {
         if ((Wait-Interruptible 800) -eq 'STOP') { break }
       }

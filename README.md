@@ -12,7 +12,7 @@
 
 - **开机与外接屏常驻守护**：开机后先做高频巡检，之后转为低占用常驻后台守护（空转接近 0% CPU）；监听显示器插拔、`WM_DISPLAYCHANGE`、屏幕电源唤醒、休眠恢复和锁屏解锁，每次外接屏幕重新开启时自动触发检测与修复 / Logon burst check plus lightweight resident watcher: listens for monitor arrival, display changes, monitor power-on, sleep resume and session unlock, checking and repairing automatically whenever an external monitor turns on
 - **区分内外屏，不误改内屏**：通过 `QueryDisplayConfig` 识别外接屏与笔记本内屏，外接屏关闭切回高 DPI 内屏时自动跳过，重新打开外接屏后立即检查修复 / External-vs-internal display detection via `QueryDisplayConfig`: skips enforcement while only the internal panel is active, then checks and fixes as soon as an external monitor comes back on
-- **原地修复不闪屏**：直接调整桌面 ListView 网格间距、图标大小，并校验 AutoArrange 下的实际图标行列步长，无需重启资源管理器（仅在多次原地修复仍不稳时才重启一次 Explorer）/ Fixes grid spacing, icon size and stale AutoArrange icon step in place without restarting Explorer (Explorer restart only as a last resort with cooldown)
+- **原地修复不闪屏且保留原排序方式**：直接调整桌面 ListView 网格间距与图标大小，并校验 AutoArrange 下的实际图标行列步长，无需重启资源管理器（仅在多次原地修复仍不稳时才重启一次 Explorer）；修复后自动按你当前使用的桌面排序方式（名称 / 修改日期 / 大小 / 项目类型）重新应用排序，不打乱原有顺序 / Fixes grid spacing, icon size and stale AutoArrange icon pitch in place without restarting Explorer, and preserves/re-applies your active desktop sort order (Name / Date Modified / Size / Item Type)
 - **静默漂移兜底**：即使部分显示器/显卡驱动静默重握手未发送系统广播，轻量兜底检查也能在数秒内捕获并自动修复 / Lightweight fallback check catches silent HDMI/driver spacing drift within seconds even when no broadcast event is emitted
 - **低分辨率恢复**：主显示器分辨率低于 1280×720 时自动恢复最佳分辨率（仅当前会话）/ Restores a too-low primary resolution below 1280×720 (session only)
 - **自动日志轮转**：日志写在程序目录的 `DisplayGuard.log`，超过 150KB 自动截断 / Log in the program folder, trimmed automatically
@@ -23,7 +23,7 @@
 
 ## 安装 / Installation
 
-1. 下载最新完整压缩包 [fix-boot-icon-layout_v1.1.0.zip](https://github.com/Luc1a4/fix-boot-icon-layout/releases/latest/download/fix-boot-icon-layout_v1.1.0.zip) 并解压（或克隆本仓库）到一个固定文件夹，之后不要移动；移动后重新运行安装。/ Download [fix-boot-icon-layout_v1.1.0.zip](https://github.com/Luc1a4/fix-boot-icon-layout/releases/latest/download/fix-boot-icon-layout_v1.1.0.zip) and extract it (or clone this repo) into a fixed folder; re-run the installer if you move it.
+1. 下载最新完整压缩包 [fix-boot-icon-layout_v1.1.1.zip](https://github.com/Luc1a4/fix-boot-icon-layout/releases/latest/download/fix-boot-icon-layout_v1.1.1.zip) 并解压（或克隆本仓库）到一个固定文件夹，之后不要移动；移动后重新运行安装。/ Download [fix-boot-icon-layout_v1.1.1.zip](https://github.com/Luc1a4/fix-boot-icon-layout/releases/latest/download/fix-boot-icon-layout_v1.1.1.zip) and extract it (or clone this repo) into a fixed folder; re-run the installer if you move it.
 2. 在外接屏幕开启且桌面图标排列**正常**时，双击 `Install First.bat`：弹出对话框确认后，保存当前排列为参考 `good-layout.json`，为当前用户注册登录常驻任务 `DisplayGuard-LogonFix`（无超时限制）并立即启动守护。/ With the external monitor on and the desktop looking right, run `Install First.bat`; confirm the dialog to save the reference layout, register the unlimited-runtime logon task `DisplayGuard-LogonFix`, and start the watcher immediately.
 
 ### 静默安装 / 命令行 (Silent install / CLI)
